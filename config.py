@@ -19,6 +19,8 @@ DB_PATH = DATA_DIR / "bot.db"
 OCR_ENABLED = os.getenv("OCR_ENABLED", "1") == "1"
 # Автоматическая пересылка гражданских оповещений отключена до проверки на тестовом сообществе.
 ALERTS_ENABLED = os.getenv("ALERTS_ENABLED", "0") == "1"
+# Только нейтральная ссылка на потенциально значимую публикацию, не статус.
+ALERT_REVIEW_ENABLED = os.getenv("ALERT_REVIEW_ENABLED", "0") == "1"
 
 
 def validate():

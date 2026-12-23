@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 
 def classify(text):
     """Только однозначные заголовки, а не упоминания тревог в обычных новостях."""
-    text = " ".join(text.casefold().replace("ё", "е").split()).strip("🚨⚠✅❗‼🔴🟢 !.")
-    if re.fullmatch(r"(?:внимание всем[!:. ]+)?воздушная тревога[!.]*", text):
+    text = " ".join(text.casefold().replace("ё", "е").replace("\ufe0f", "").split()).strip("🚨⚠✅❗‼🔴🟢 !.")
+    if re.fullmatch(r"(?:внимание(?: всем)?[!:. ]+)?воздушная тревога[!.]*", text):
         return "ALERT"
     if re.fullmatch(r"отбой воздушной тревоги[!.]*", text):
         return "CLEAR"
@@ -53,15 +53,19 @@ class GovernorParser:
         kind = classify(post.get("text", ""))
         if kind:
             return kind, "text"
-        # OCR только выявляет кандидатов для ручной проверки, не объявляет отбой.
+        # Неоднозначные многострочные публикации и OCR — только кандидаты.
+        if any(classify(line) for line in post.get("text", "").splitlines()):
+            return "REVIEW", "headline"
         if self.ocr_enabled and not post.get("text", "").strip():
             for a in post.get("attachments", []):
                 if a.get("type") == "photo":
                     sizes = a.get("photo", {}).get("sizes", [])
                     if sizes:
                         url = max(sizes, key=lambda s: s.get("width", 0)).get("url")
-                        if url and classify(self.image_text(url)):
-                            return "REVIEW", "ocr"
+                        if url:
+                            image_text = self.image_text(url)
+                            if classify(image_text) or any(classify(line) for line in image_text.splitlines()):
+                                return "REVIEW", "ocr"
         return None, None
 
 
@@ -73,6 +77,6 @@ def format_post(post, kind):
     titles = {
         "ALERT": "В официальном источнике опубликовано сообщение о тревоге.",
         "CLEAR": "В официальном источнике опубликовано сообщение об отбое.",
-        "REVIEW": "В источнике обнаружена публикация для ручной проверки.",
+        "REVIEW": "Публикация официального источника требует проверки. Это не подтверждение тревоги или отбоя.",
     }
     return f"{titles[kind]}\n{format_date(post['date'])}\n{post_url(post)}\n\nПроверяйте актуальность по официальным каналам. Бот — дополнительный источник."

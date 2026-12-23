@@ -1,4 +1,4 @@
-"""Новости СевГУ: RSS, при ошибке — официальная стена ВК."""
+"""Новости СевГУ: RSS, при ошибке или отсутствии свежих записей — официальная стена ВК."""
 import calendar
 import hashlib
 import html
@@ -41,7 +41,7 @@ class SevSUParser:
         response = requests.get(url, timeout=(5, 15))
         response.raise_for_status()
         feed = feedparser.parse(response.content)
-        if not feed.entries and (feed.bozo or not feed.get("version")):
+        if not feed.get("version") or (feed.bozo and not feed.entries):
             raise ValueError("Некорректная RSS-лента")
         return feed.entries
 
@@ -93,6 +93,12 @@ class SevSUParser:
             news = self.from_rss()
         except Exception:
             logger.warning("RSS недоступен. Используем резерв ВК.")
+            news = []
+        if not news:
+            logger.info("В RSS нет доступных свежих новостей. Проверяем ВК.")
             news = self.from_vk()  # Ошибка резерва не выдаётся за отсутствие новостей.
+            logger.info("ВК СевГУ: получено свежих новостей — %s.", len(news))
+        else:
+            logger.info("RSS СевГУ: получено свежих новостей — %s.", len(news))
         unique = {n["id"]: n for n in news}
         return sorted(unique.values(), key=lambda n: n["timestamp"])

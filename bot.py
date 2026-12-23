@@ -18,6 +18,8 @@ NEWS = "📰 Новости"
 MEMO = "📋 Памятка"
 SETTINGS = "⚙️ Настройки"
 TEST = "🧪 Тест тревог"
+TEST_NEWS = "🧪 Тест источников новостей"
+TEST_NOTIFICATION = "🔔 Тест уведомления"
 CLEAR_NEWS = "🗑 Очистить новости"
 BACK = "⬅️ Назад"
 
@@ -41,6 +43,9 @@ def settings_keyboard(prefs):
                      color=VkKeyboardColor.POSITIVE if enabled else VkKeyboardColor.NEGATIVE)
         k.add_line()
     k.add_button(TEST)
+    k.add_button(TEST_NEWS)
+    k.add_line()
+    k.add_button(TEST_NOTIFICATION)
     k.add_line()
     k.add_button(CLEAR_NEWS)
     k.add_line()
@@ -107,7 +112,24 @@ class NotificationBot:
     def process_news(self):
         peers = self.storage.get_subscribers("news")
         if peers:
+            logger.info("Проверка новостей: подписчиков — %s.", len(peers))
             self.send_news(peers)
+
+    def test_news(self, peer):
+        lines = ["ТЕСТ источников новостей (без рассылки):"]
+        for name, fetch in (("RSS СевГУ", self.sevsu_site.from_rss),
+                            ("ВК СевГУ", self.sevsu_site.from_vk)):
+            try:
+                items = fetch()
+                lines.append(f"{name}: доступен, свежих записей — {len(items)}.")
+            except Exception:
+                lines.append(f"{name}: недоступен. Проверьте настройки источника.")
+        self.send_message(peer, "\n".join(lines))
+
+    def test_notification(self, peer):
+        # Только запросившему пользователю: не меняет историю и не имитирует тревогу.
+        self.send_message(peer, "ТЕСТ УВЕДОМЛЕНИЯ. Если вы видите сообщение, доставка в ВК работает. "
+                                "Это техническая проверка, не гражданское оповещение.")
 
     def process_alerts(self):
         # Не отправляем старые сообщения при первом включении.
@@ -119,19 +141,26 @@ class NotificationBot:
             except Exception:
                 logger.warning("Источник гражданских оповещений недоступен.")
                 return
+            logger.info("Проверка источника оповещений: получено публикаций — %s.", len(posts))
             start = self.storage.get_setting("alerts_since")
             if start is None:
                 self.storage.set_setting("alerts_since", int(time.time()))
                 return
             # При возобновлении работы не пересылаем архивные оповещения.
             for p in posts:
-                if p["date"] <= int(start) or time.time() - p["date"] > 600:
+                if p["date"] <= int(start) or not 0 <= time.time() - p["date"] <= 600:
+                    continue
+                item = f"{p['owner_id']}_{p['id']}" if p.get("owner_id") and p.get("id") else None
+                if not item:
+                    continue
+                peers = [peer for peer in self.storage.get_subscribers("alerts")
+                         if not self.storage.was_delivered(peer, "alerts", item)]
+                if not peers:
                     continue
                 kind, method = self.governor_parser.classify_post(p)
-                if method != "text":
+                if method != "text" and not (kind == "REVIEW" and config.ALERT_REVIEW_ENABLED):
                     continue
-                item = f"{p['owner_id']}_{p['id']}"
-                for peer in self.storage.get_subscribers("alerts"):
+                for peer in peers:
                     self.deliver(peer, "alerts", item, format_post(p, kind))
 
     def show_status(self, peer):
@@ -144,7 +173,7 @@ class NotificationBot:
                     self.send_message(peer, "Актуальный статус неизвестен. " + format_post(p, kind))
                     return
                 if method == "text":
-                    self.send_message(peer, "Последнее распознанное сообщение:\n" + format_post(p, kind))
+                    self.send_message(peer, "Актуальный статус неизвестен. Последнее распознанное сообщение:\n" + format_post(p, kind))
                     return
             self.send_message(peer, "Актуальный статус неизвестен. Проверьте официальные каналы.")
         except Exception:
@@ -157,9 +186,11 @@ class NotificationBot:
             for p in reversed(posts):
                 kind, method = self.governor_parser.classify_post(p)
                 if kind:
-                    candidates.append(f"{'OCR: нужна проверка' if kind == 'REVIEW' else 'Текст: найден заголовок'} — {post_url(p)}")
+                    candidates.append(f"{'Нужна проверка' if kind == 'REVIEW' else 'Текст: найден заголовок'} — {post_url(p)}")
             self.send_message(peer, f"ТЕСТ (без рассылки): проверено публикаций — {len(posts)}, "
-                                    f"распознано кандидатов — {len(candidates)}. Тест не определяет актуальный статус."
+                                    f"распознано кандидатов — {len(candidates)}. Тест не определяет актуальный статус.\n"
+                                    f"Автопересылка: {'включена' if config.ALERTS_ENABLED else 'выключена'}; "
+                                    f"OCR: {'включен' if config.OCR_ENABLED else 'выключен'}."
                                     + ("\n\n" + "\n".join(candidates[:15]) if candidates else ""))
         except Exception:
             self.send_message(peer, "Тест: источник недоступен.")
@@ -184,7 +215,8 @@ class NotificationBot:
                                     "Не полагайтесь только на бота.\n"
                                     f"Источник: https://vk.com/{config.GOVERNOR_DOMAIN}", main_keyboard())
         elif text == SETTINGS:
-            self.send_message(peer, "Настройки уведомлений:", settings_keyboard(self.storage.preferences(user)))
+            self.send_message(peer, "Настройки уведомлений. Кнопки показывают текущее состояние подписки; "
+                                    "нажатие меняет его.", settings_keyboard(self.storage.preferences(user)))
         elif text in ("Тревоги: вкл ✅", "Тревоги: выкл ❌", "🔔 Тревоги: вкл ✅", "🔕 Тревоги: выкл ❌"):
             self.storage.toggle(user, "alerts")
             self.send_message(peer, "Настройки обновлены.", settings_keyboard(self.storage.preferences(user)))
@@ -197,6 +229,10 @@ class NotificationBot:
             self.send_message(peer, f"История ваших новостей очищена: {count}.", settings_keyboard(self.storage.preferences(user)))
         elif text.lower() == "/test_alerts" or text in (TEST, "🧪 Тест тревог (Губернатор)"):
             self.test_alerts(peer)
+        elif text == TEST_NEWS or text.lower() == "/test_news":
+            self.test_news(peer)
+        elif text == TEST_NOTIFICATION or text.lower() == "/test_notification":
+            self.test_notification(peer)
         elif text == BACK:
             self.send_message(peer, "Главное меню:", main_keyboard())
         else:
@@ -220,7 +256,9 @@ def main():
     scheduler.add_job(bot.process_alerts, "interval", minutes=config.CHECK_INTERVAL_MINUTES,
                       max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
     scheduler.start()
-    logger.info("Бот запущен.")
+    logger.info("Бот запущен. Новости: каждые %s мин., проверка оповещений: %s.",
+                config.NEWS_CHECK_INTERVAL_MINUTES,
+                "включена" if config.ALERTS_ENABLED else "выключена")
     try:
         for event in longpoll.listen():
             if event.type == VkBotEventType.MESSAGE_NEW:
