@@ -1,77 +1,98 @@
-# parsers/sevsu_parser.py
-import re
-import html as html_lib
-import feedparser
-import datetime
-from datetime import timezone, timedelta
-from typing import List, Dict
+"""Новости СевГУ: RSS, при ошибке — официальная стена ВК."""
+import calendar
+import hashlib
+import html
 import logging
-
-from config import NEWS_MAX_AGE_HOURS
+import re
+import time
+from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+MSK = timezone(timedelta(hours=3))
 
-def strip_html(text: str) -> str:
-    if not text:
-        return ""
-    text = html_lib.unescape(text)
-    text = re.sub(r"<[^>]+>", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+
+def strip_html(value):
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", value or "")).split())
+
+
+def format_date(timestamp):
+    return datetime.fromtimestamp(timestamp, MSK).strftime("%d.%m.%Y %H:%M МСК")
+
+
+def news_id(title):
+    # Один заголовок из двух источников получает одинаковый идентификатор.
+    normal = " ".join(re.sub(r"[^\w\s]", " ", title.casefold()).split())
+    return hashlib.sha256(normal.encode()).hexdigest()
+
 
 class SevSUParser:
-    def __init__(self, rss_url: str, storage=None):
+    def __init__(self, rss_url, vk, domain="sevsu", max_age_hours=60, rss_loader=None):
         self.rss_url = rss_url
-        self.storage = storage
+        self.vk = vk
+        self.domain = domain
+        self.max_age_hours = max_age_hours
+        self.rss_loader = rss_loader or self.load_rss
 
-    def fetch_news(self, skip_sent: bool = False) -> List[Dict]:
-        try:
-            feed = feedparser.parse(self.rss_url)
-        except Exception as e:
-            logger.error(f"Ошибка парсинга RSS СевГУ: {e}")
-            return []
+    @staticmethod
+    def load_rss(url):
+        import requests
+        import feedparser
+        response = requests.get(url, timeout=(5, 15))
+        response.raise_for_status()
+        feed = feedparser.parse(response.content)
+        if not feed.entries and (feed.bozo or not feed.get("version")):
+            raise ValueError("Некорректная RSS-лента")
+        return feed.entries
 
-        if not feed.entries:
-            return []
+    def fresh(self, timestamp):
+        return 0 <= time.time() - timestamp <= self.max_age_hours * 3600
 
-        sent_links = set()
-        if skip_sent and self.storage is not None:
-            try:
-                sent_links = self.storage.get_sent_news_links()
-            except Exception as e:
-                logger.error(f"Ошибка чтения БД: {e}")
+    def item(self, title, description, link, timestamp, source):
+        title = strip_html(title).strip()
+        if not title or urlparse(link).scheme not in ("http", "https") or not self.fresh(timestamp):
+            return None
+        return dict(id=news_id(title), title=title[:250], description=strip_html(description)[:500],
+                    link=link, timestamp=timestamp, date=format_date(timestamp), source=source)
 
-        # Часовой пояс Севастополя (UTC+3)
-        msk_tz = timezone(timedelta(hours=3))
-        now_utc = datetime.datetime.now(timezone.utc)
-        news_items = []
-        
-        for entry in feed.entries:
-            link = entry.get("link", "")
-            
-            if not link or (skip_sent and link in sent_links):
+    def from_rss(self):
+        result = []
+        for entry in self.rss_loader(self.rss_url):
+            date = entry.get("published_parsed") or entry.get("updated_parsed")
+            if not date:
                 continue
+            item = self.item(entry.get("title", ""), entry.get("description", ""),
+                             entry.get("link", ""), calendar.timegm(date), "Сайт СевГУ")
+            if item:
+                result.append(item)
+        return result
 
-            if hasattr(entry, 'published_parsed') and entry.published_parsed:
-                pub_time_utc = datetime.datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
-                age = now_utc - pub_time_utc
-                
-                if age > datetime.timedelta(hours=NEWS_MAX_AGE_HOURS):
-                    continue
+    def from_vk(self):
+        result = []
+        for post in self.vk.wall.get(domain=self.domain, count=30, filter="owner")["items"]:
+            text = post.get("text", "").strip()
+            if not text or not post.get("date") or not post.get("owner_id") or not post.get("id"):
+                continue
+            title = text.splitlines()[0].strip()
+            # Ссылка на сайт, если пост содержит её, помогает убрать межисточниковые повторы.
+            link = f"https://vk.com/wall{post['owner_id']}_{post['id']}"
+            for a in post.get("attachments", []):
+                if a.get("type") == "link":
+                    candidate = a.get("link", {}).get("url", "")
+                    if urlparse(candidate).hostname in ("sevsu.ru", "www.sevsu.ru"):
+                        link = candidate
+                        title = a["link"].get("title") or title
+                        break
+            item = self.item(title, text, link, post["date"], "ВК СевГУ")
+            if item:
+                result.append(item)
+        return result
 
-                # ПЕРЕВОДИМ ВРЕМЯ В МЕСТНОЕ (UTC+3)
-                pub_time_msk = pub_time_utc.astimezone(msk_tz)
-                date = pub_time_msk.strftime('%d.%m.%Y %H:%M')
-            else:
-                date = ""
-
-            title = entry.get("title", "").strip()
-            description = strip_html(entry.get("description", ""))
-
-            news_items.append({
-                "title": title,
-                "link": link,
-                "description": description,
-                "date": date,
-            })
-
-        return news_items
+    def fetch_news(self):
+        try:
+            news = self.from_rss()
+        except Exception:
+            logger.warning("RSS недоступен. Используем резерв ВК.")
+            news = self.from_vk()  # Ошибка резерва не выдаётся за отсутствие новостей.
+        unique = {n["id"]: n for n in news}
+        return sorted(unique.values(), key=lambda n: n["timestamp"])

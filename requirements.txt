@@ -1,9 +1,7 @@
-vk_api
-requests
-beautifulsoup4
-lxml
-feedparser
-apscheduler
-python-dotenv
-pytesseract
-Pillow
+vk_api>=11.9,<12
+requests>=2.31,<3
+feedparser>=6,<7
+APScheduler>=3.10,<4
+python-dotenv>=1,<2
+pytesseract>=0.3.10,<1
+Pillow>=10,<13
