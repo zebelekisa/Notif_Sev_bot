@@ -9,6 +9,7 @@ import config
 from parsers.sevsu_parser import SevSUParser
 from parsers.governor_parser import GovernorParser, format_post, post_url
 from storage.db import Storage
+from group_commands import GroupCommands, GROUP_MENU, SAFE, NEED_HELP, SUMMARY
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,20 @@ def main_keyboard():
     k.add_line()
     k.add_button(MEMO)
     k.add_button(SETTINGS)
+    k.add_line()
+    k.add_button(GROUP_MENU)
+    return k.get_keyboard()
+
+
+def group_keyboard():
+    from vk_api.keyboard import VkKeyboard, VkKeyboardColor
+    k = VkKeyboard(one_time=False)
+    k.add_button(SAFE, color=VkKeyboardColor.POSITIVE)
+    k.add_button(NEED_HELP, color=VkKeyboardColor.NEGATIVE)
+    k.add_line()
+    k.add_button(SUMMARY)
+    k.add_line()
+    k.add_button(BACK)
     return k.get_keyboard()
 
 
@@ -66,6 +81,7 @@ class NotificationBot:
     def __init__(self, vk, source_vk, storage, news=None, governor=None):
         self.vk = vk
         self.storage = storage
+        self.group_commands = GroupCommands(storage, self.send_message)
         self.sevsu_site = news or SevSUParser(config.SEVSU_NEWS_URL, source_vk,
                                               config.SEVSU_VK_DOMAIN, config.NEWS_MAX_AGE_HOURS)
         self.governor_parser = governor or GovernorParser(source_vk, config.GOVERNOR_DOMAIN,
@@ -206,7 +222,11 @@ class NotificationBot:
             self.send_message(peer, "Привет! Выберите действие.", main_keyboard())
             return
         self.storage.add_subscriber(user, peer)
-        if text == NEWS:
+        if text == GROUP_MENU or text.lower() == "/group" or text.lower().startswith("/join ") or text.lower().startswith("/confirm_join "):
+            self.group_commands.handle(peer, text, group_keyboard())
+        elif self.group_commands.handle(peer, text):
+            return
+        elif text == NEWS:
             self.send_news([peer], manual=True)
         elif text == STATUS:
             self.show_status(peer)
@@ -254,6 +274,8 @@ def main():
     scheduler.add_job(bot.process_news, "interval", minutes=config.NEWS_CHECK_INTERVAL_MINUTES,
                       max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
     scheduler.add_job(bot.process_alerts, "interval", minutes=config.CHECK_INTERVAL_MINUTES,
+                      max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
+    scheduler.add_job(bot.group_commands.groups.expire, "interval", minutes=15,
                       max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
     scheduler.start()
     logger.info("Бот запущен. Новости: каждые %s мин., проверка оповещений: %s.",

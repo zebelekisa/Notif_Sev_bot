@@ -8,6 +8,8 @@ load_dotenv()
 VK_TOKEN = os.getenv("VK_TOKEN", "")
 GROUP_ID = int(os.getenv("GROUP_ID", "0"))
 VK_SERVICE_TOKEN = os.getenv("VK_SERVICE_TOKEN", "")
+# Без ID администрирование групп отключено.
+ADMIN_VK_ID = int(os.getenv("ADMIN_VK_ID") or "0")
 SEVSU_NEWS_URL = os.getenv("SEVSU_NEWS_URL", "https://www.sevsu.ru/novosti/rss.php?section=0")
 SEVSU_VK_DOMAIN = os.getenv("SEVSU_VK_DOMAIN", "sevsu")
 GOVERNOR_DOMAIN = os.getenv("GOVERNOR_DOMAIN", "razvozhaev_m")
