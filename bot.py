@@ -21,6 +21,7 @@ from config import (
     CHECK_INTERVAL_MINUTES, NEWS_CHECK_INTERVAL_MINUTES
 )
 from parsers.sevsu_parser import SevSUParser
+from parsers.vk_news_parser import VKNewsParser
 from parsers.governor_parser import GovernorParser
 from storage.db import Storage
 import os
@@ -33,6 +34,8 @@ def get_main_keyboard():
     keyboard = VkKeyboard(one_time=False)
     keyboard.add_button("🚨 Статус тревоги", color=VkKeyboardColor.PRIMARY)
     keyboard.add_button("📰 Новости", color=VkKeyboardColor.SECONDARY)
+    keyboard.add_line()
+    keyboard.add_button("📰 Новости ВК", color=VkKeyboardColor.SECONDARY)
     keyboard.add_line()
     keyboard.add_button("📋 Памятка", color=VkKeyboardColor.POSITIVE)
     keyboard.add_button("⚙️ Настройки", color=VkKeyboardColor.SECONDARY)
@@ -79,6 +82,7 @@ class NotificationBot:
         self.storage = Storage()
         self.sevsu_site = SevSUParser("https://www.sevsu.ru/novosti/rss.php?section=0", storage=self.storage)
         self.governor_parser = GovernorParser()
+        self.sevsu_vk = VKNewsParser(os.getenv("VK_SERVICE_TOKEN"))
 
     def send_message(self, peer_id: int, text: str, keyboard: dict = None, attachment: str = None) -> bool:
         try:
@@ -173,6 +177,33 @@ class NotificationBot:
             self.send_to_all(msg, only_alerts=True)
             self.storage.mark_alert_sent(post_id)
 
+    # ---------- Новости СевГУ из ВКонтакте ----------
+    def format_vk_news(self, news):
+        text = news["text"]
+        if len(text) > 700:
+            text = text[:700] + "..."
+        if not text:
+            text = "Публикация без текста. Откройте запись для просмотра."
+        return f"📰 Новость СевГУ (ВК)\n\n🗓 {news['date']}\n\n{text}\n\n🔗 {news['link']}"
+
+    def process_vk_news(self):
+        subscribers = self.storage.get_subscribers(only_news=True)
+        if not subscribers:
+            return
+
+        news = self.sevsu_vk.fetch_news()
+        if news is None:
+            return
+
+        # Сначала более ранние публикации. История хранится для каждого получателя.
+        for post in reversed(news):
+            for peer_id in dict.fromkeys(peer_id for _, peer_id in subscribers):
+                if self.storage.is_vk_news_sent(peer_id, post["link"]):
+                    continue
+                if self.send_message(peer_id, self.format_vk_news(post), keyboard=get_main_keyboard()):
+                    self.storage.mark_vk_news_sent(peer_id, post["link"])
+                time.sleep(0.1)
+
     # ---------- Обработка команд ----------
     def handle_message(self, event):
         user_id = event.message.from_id
@@ -229,6 +260,19 @@ class NotificationBot:
                     break
             
             self.send_message(peer_id, status, keyboard=get_main_keyboard())
+            return
+
+        # === НОВОСТИ ВК ===
+        if text == "📰 Новости ВК":
+            news = self.sevsu_vk.fetch_news()
+            if news is None:
+                self.send_message(peer_id, "⚠️ Не удалось загрузить новости ВК. Попробуйте позже.", keyboard=get_main_keyboard())
+            elif not news:
+                self.send_message(peer_id, "Свежих новостей ВК пока нет.", keyboard=get_main_keyboard())
+            else:
+                for post in reversed(news[:8]):
+                    self.send_message(peer_id, self.format_vk_news(post), keyboard=get_main_keyboard())
+                    time.sleep(0.1)
             return
 
         # === НОВОСТИ ===
@@ -294,6 +338,7 @@ class NotificationBot:
     def run(self):
         scheduler = BackgroundScheduler()
         scheduler.add_job(self.process_alerts, "interval", minutes=CHECK_INTERVAL_MINUTES)
+        scheduler.add_job(self.process_vk_news, "interval", minutes=NEWS_CHECK_INTERVAL_MINUTES)
         scheduler.start()
 
         logger.info("Бот запущен. Умный OCR-парсинг активен.")

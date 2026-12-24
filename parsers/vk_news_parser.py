@@ -1,41 +1,51 @@
 # parsers/vk_news_parser.py
+import logging
+from datetime import datetime, timedelta, timezone
+
 import vk_api
+from config import NEWS_MAX_AGE_HOURS
+
+logger = logging.getLogger(__name__)
 
 
 class VKNewsParser:
-    """Получает последние посты со стены сообщества СевГУ через VK API."""
+    """Получает свежие публикации официального сообщества СевГУ."""
 
     def __init__(self, token: str, group_domain: str = "sevsu"):
-        self.vk_session = vk_api.VkApi(token=token)
-        self.vk = self.vk_session.get_api()
+        self.vk = vk_api.VkApi(token=token).get_api() if token else None
         self.group_domain = group_domain
-        self._last_post_id = None
 
-    def fetch_news(self, count: int = 5) -> list:
+    def fetch_news(self, count: int = 20) -> list | None:
+        if not self.vk:
+            logger.warning("VK_SERVICE_TOKEN не задан: новости ВК недоступны.")
+            return None
+
         try:
-            response = self.vk.wall.get(domain=self.group_domain, count=count)
+            response = self.vk.wall.get(
+                domain=self.group_domain, count=count, filter="owner", v="5.199"
+            )
         except Exception as e:
-            print(f"Ошибка VK API: {e}")
-            return []
+            logger.error("Ошибка получения новостей СевГУ из ВК: %s", e)
+            return None
 
+        msk = timezone(timedelta(hours=3))
+        oldest = datetime.now(timezone.utc) - timedelta(hours=NEWS_MAX_AGE_HOURS)
         news = []
         for post in response.get("items", []):
-            post_id = post["id"]
-            if self._last_post_id is not None and post_id <= self._last_post_id:
+            published = datetime.fromtimestamp(post["date"], tz=timezone.utc)
+            if published < oldest:
                 continue
 
-            text = post.get("text", "")[:300]
+            text = post.get("text", "").strip()
             link = f"https://vk.com/wall{post['owner_id']}_{post['id']}"
             news.append({
-                "id": post_id,
-                "title": text.split("\n")[0] if text else "Новость СевГУ",
+                "id": post["id"],
                 "text": text,
                 "link": link,
-                "date": post.get("date"),
+                "date": published.astimezone(msk).strftime("%d.%m.%Y %H:%M"),
+                "timestamp": post["date"],
                 "source": "СевГУ (VK)",
             })
 
-        if response.get("items"):
-            self._last_post_id = response["items"][0]["id"]
-
-        return news
+        # Закреплённая запись может быть не самой новой.
+        return sorted(news, key=lambda n: n["timestamp"], reverse=True)
