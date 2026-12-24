@@ -40,6 +40,12 @@ class Storage:
                 sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             
+            CREATE TABLE IF NOT EXISTS sent_vk_news (
+                peer_id INTEGER NOT NULL,
+                link TEXT NOT NULL,
+                PRIMARY KEY (peer_id, link)
+            );
+
             CREATE TABLE IF NOT EXISTS menu_messages (
                 peer_id INTEGER PRIMARY KEY,
                 message_id INTEGER
@@ -108,6 +114,18 @@ class Storage:
         cur = self.conn.cursor()
         cur.execute("SELECT link FROM sent_news")
         return {row[0] for row in cur.fetchall()}
+
+    def is_vk_news_sent(self, peer_id: int, link: str) -> bool:
+        cur = self.conn.execute(
+            "SELECT 1 FROM sent_vk_news WHERE peer_id = ? AND link = ?", (peer_id, link)
+        )
+        return cur.fetchone() is not None
+
+    def mark_vk_news_sent(self, peer_id: int, link: str):
+        self.conn.execute(
+            "INSERT OR IGNORE INTO sent_vk_news (peer_id, link) VALUES (?, ?)", (peer_id, link)
+        )
+        self.conn.commit()
 
     def clear_sent_news(self) -> int:
         cur = self.conn.cursor()
